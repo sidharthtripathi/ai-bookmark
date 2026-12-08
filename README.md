@@ -10,105 +10,56 @@ A full-stack bookmark manager with AI-powered content extraction and semantic se
 - **Qdrant** — vector database for semantic search (self-hosted via Docker)
 - **Google Gemini AI** — content extraction & embeddings
 - **Apify** — Twitter/Instagram scraping
-- **Cloudflare R2** (S3-compatible) — permanent thumbnail storage
+- **S3-compatible storage** — SeaweedFS locally and Cloudflare R2 for hosted thumbnails
 
-## Prerequisites
+## Local setup
 
-- Node.js 20+
-- Docker & Docker Compose
-- pnpm / npm
+Use Node.js 24, npm, and Docker Compose. The web app and worker run on the host. Compose runs the services below on loopback with volumes and a network scoped to `ai-bookmark`.
 
-## Setup
+| Service | Local address |
+|---------|---------------|
+| Web app | `http://127.0.0.1:3037` |
+| PostgreSQL | `127.0.0.1:15437` (database and role `ai_bookmark`) |
+| Redis | `127.0.0.1:16397` (logical database 1) |
+| Qdrant | `http://127.0.0.1:16337` |
+| S3 thumbnail storage | `http://127.0.0.1:18337` (bucket `ai-bookmark-thumbnails`) |
 
-### 1. Start Infrastructure
+1. Copy `.env.example` to `.env`. Set `AUTH_SECRET` to the output of `openssl rand -hex 32`. For a fresh local database, set `BOOKMARK_DB_PASSWORD` and use the same value in `DATABASE_URL`. The database password is initialized when the Docker volume is first created.
+2. Start the services and initialize the development database.
 
-```bash
-docker compose up -d
-```
+   ```bash
+   docker compose up -d --wait
+   npm ci
+   npm run db:generate
+   npm run db:push
+   ```
 
-Starts PostgreSQL (`localhost:5432`), Redis (`localhost:6379`), and Qdrant (`localhost:6333`).
+3. Run the web app and worker in separate terminals.
 
-### 2. Install Dependencies
+   ```bash
+   npm run dev -- --hostname 127.0.0.1 --port 3037
+   npm run worker
+   ```
 
-```bash
-npm install
-```
+4. Open `http://127.0.0.1:3037` and use email/password registration. Use `docker compose stop` to stop the Docker services and retain their data.
 
-### 3. Set Up Database
+The thumbnail store is unauthenticated and intended for loopback development. `S3_ENDPOINT` enables this local store. For Cloudflare R2, remove it and set `R2_ACCOUNT_ID` and the other `R2_*` values for your bucket.
 
-```bash
-npx prisma generate  # Generate Prisma client
-npx prisma db push    # Push schema to database
-```
+## API keys
 
-### 4. Configure Environment
-
-Create a `.env` file:
-
-```env
-# Database
-DATABASE_URL="postgresql://postgres:postgres@localhost:5432/bookmarks"
-
-# Redis (BullMQ job queue)
-REDIS_URL="redis://localhost:6379"
-
-# NextAuth
-NEXTAUTH_URL="http://localhost:3000"
-NEXTAUTH_SECRET="<generate with: openssl rand -base64 32>"
-GOOGLE_CLIENT_ID="your-google-client-id"
-GOOGLE_CLIENT_SECRET="your-google-client-secret"
-
-# Google Gemini AI
-GEMINI_API_KEY="your-gemini-api-key"
-
-# Qdrant Vector DB (self-hosted via Docker)
-QDRANT_HOST="localhost"
-QDRANT_PORT=6333
-QDRANT_API_KEY="optional-api-key-if-enabled"
-QDRANT_COLLECTION="bookmarks"
-
-# Apify (Twitter/Instagram scraping)
-APIFY_API_TOKEN="your-apify-token"
-
-# Cloudflare R2 (S3-compatible storage)
-R2_ACCOUNT_ID="your-r2-account-id"
-R2_ACCESS_KEY_ID="your-r2-access-key"
-R2_SECRET_ACCESS_KEY="your-r2-secret-key"
-R2_BUCKET="thumbnails"
-R2_PUBLIC_URL="https://your-public-url.com"
-
-# Reddit API (optional)
-REDDIT_USER_AGENT="BookmarkApp/1.0 (by /u/your-username)"
-```
-
-### 5. Run
-
-```bash
-# Terminal 1: Next.js dev server
-npm run dev
-
-# Terminal 2: BullMQ worker
-npm run worker
-```
-
-Open [http://localhost:3000](http://localhost:3000)
-
-## API Keys
-
-| Service | Required | Free Tier |
-|---------|----------|-----------|
-| Google OAuth | Yes | Yes (GCP free tier) |
-| Gemini API | Yes | Yes ($ credit on signup) |
-| Qdrant | No | Self-hosted (free) |
-| Apify | Yes | Yes (small free tier) |
-| R2/S3 Storage | Yes | Yes (5GB free on R2) |
-| Reddit UA | No | N/A |
+| Service | Used for |
+|---------|----------|
+| Google OAuth | Optional Google sign-in |
+| Gemini API | AI extraction and semantic search. The existing extractors still need a migration off the retired `gemini-2.0-flash` model. |
+| Apify | X and Instagram extraction |
+| Cloudflare R2 | Optional hosted thumbnail storage |
+| Reddit user agent | Optional override via `REDDIT_USER_AGENT` |
 
 ### Getting Google OAuth Credentials
 
 1. Go to [console.cloud.google.com](https://console.cloud.google.com)
 2. Create a project → APIs & Services → Credentials → OAuth 2.0 Client ID
-3. Set authorized redirect URI to `http://localhost:3000/api/auth/callback/google`
+3. Set authorized redirect URI to `http://127.0.0.1:3037/api/auth/callback/google`
 4. Copy Client ID and Secret to `.env`
 
 ### Getting Gemini API Key
@@ -161,15 +112,15 @@ app/
 lib/
 ├── db.ts             # Prisma client singleton
 ├── queue.ts          # BullMQ queue
-├── storage.ts        # R2 upload/download
+├── storage.ts        # S3-compatible thumbnail storage
 ├── embeddings.ts      # Gemini embedding generation
 ├── pinecone.ts        # Qdrant vector DB operations
 ├── url-pipeline/     # URL extraction, redirect resolution, SSRF validation, classification
 │   ├── index.ts
 │   ├── extract-url.ts
 │   ├── resolve-redirects.ts
-│   ├── classify-url.ts
-│   └── ssrf-validator.ts
+│   └── classify-url.ts
+├── url-validator.ts
 └── extractors/       # Platform-specific content extractors
     ├── web.ts
     ├── youtube-video.ts

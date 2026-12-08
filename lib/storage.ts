@@ -1,10 +1,12 @@
 import { S3Client } from '@aws-sdk/client-s3';
 import { Upload } from '@aws-sdk/lib-storage';
-import { validateUrlForFetching, assertUrlSafe } from './url-validator';
+import { assertUrlSafe } from './url-validator';
 
+const s3Endpoint = process.env.S3_ENDPOINT;
 const s3 = new S3Client({
-  region: 'auto',
-  endpoint: `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  region: s3Endpoint ? 'us-east-1' : 'auto',
+  endpoint: s3Endpoint ?? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+  forcePathStyle: Boolean(s3Endpoint),
   credentials: {
     accessKeyId: process.env.R2_ACCESS_KEY_ID!,
     secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
@@ -14,8 +16,8 @@ const s3 = new S3Client({
 const BUCKET = process.env.R2_BUCKET!;
 
 /**
- * Upload a thumbnail (image buffer or CDN URL) to Cloudflare R2.
- * Returns the permanent R2 URL.
+ * Upload a thumbnail (image buffer or CDN URL) to object storage.
+ * Returns the public thumbnail URL.
  * SSRF protection: URL source is validated before fetching.
  */
 export async function uploadThumbnailToStorage(
