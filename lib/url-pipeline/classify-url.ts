@@ -11,17 +11,17 @@ export type ClassifiedUrl =
   | { valid: true; platform: 'reddit';    resource: 'thread';    subreddit: string;      postId: string;     normalised: string }
   | { valid: true; platform: 'reddit';    resource: 'subreddit'; subreddit: string;      normalised: string }
   | { valid: true; platform: 'reddit';    resource: 'user';      username: string;      normalised: string }
-  | { valid: true; platform: 'web';       resource: 'article';  normalised: string };
+  | { valid: true; platform: 'web';       resource: 'article' | 'link';  normalised: string };
 
 export function classifyUrl(url: string): ClassifiedUrl {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return { valid: false, reason: 'invalid_url' }; }
 
-  const hostname = parsed.hostname.replace('www.', '');
+  const hostname = parsed.hostname.replace(/^www\./, '');
   const path = parsed.pathname;
 
   // ── YOUTUBE ──────────────────────────────────────────────────────────────
-  if (hostname === 'youtube.com' || hostname === 'youtu.be') {
+  if (hostname === 'youtube.com' || hostname === 'm.youtube.com' || hostname === 'youtu.be') {
 
     // Short URL: youtu.be/VIDEO_ID
     if (hostname === 'youtu.be') {
@@ -41,7 +41,7 @@ export function classifyUrl(url: string): ClassifiedUrl {
     const shortsMatch = path.match(/^\/shorts\/([a-zA-Z0-9_-]{11})/);
     if (shortsMatch)
       return { valid: true, platform: 'youtube', resource: 'short', videoId: shortsMatch[1],
-               normalised: `https://www.youtube.com/shorts/${shortsMatch[1]}` };
+               normalised: `https://www.youtube.com/watch?v=${shortsMatch[1]}` };
 
     // Channel — four possible URL formats:
     //   /@handle  |  /c/name  |  /channel/UCxxxxxxxx  |  /user/name
@@ -69,7 +69,7 @@ export function classifyUrl(url: string): ClassifiedUrl {
     if (tweetMatch)
       return { valid: true, platform: 'twitter', resource: 'tweet',
                username: tweetMatch[1], tweetId: tweetMatch[2],
-               normalised: `https://x.com/${tweetMatch[1]}/status/${tweetMatch[2]}` };
+               normalised: `https://x.com/i/web/status/${tweetMatch[2]}` };
 
     // Profile URL: /USERNAME (single path segment, no /status/)
     const profileMatch = path.match(/^\/([^/]+)$/);

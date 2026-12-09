@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { db } from '@/lib/db';
-import { enqueueProcessing } from '@/lib/queue';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -11,44 +10,28 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const bookmark = await db.bookmark.findFirst({
     where: { id, userId: session.user.id },
-    include: { processedContent: true }
+    include: { processedContent: { select: { processedAt: true } } }
   });
 
   if (!bookmark) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
-  // Can only retry failed or processing (stuck) bookmarks
-  if (bookmark.status === 'done') {
-    return NextResponse.json({ error: 'Bookmark already processed' }, { status: 400 });
-  }
-
-  // Create a fresh ProcessedContent for retry (don't reuse failed content)
-  const newProcessedContent = await db.processedContent.create({
-    data: {
-      normalisedUrl: bookmark.processedContent.normalisedUrl,
-      platform: bookmark.processedContent.platform,
-      resource: bookmark.processedContent.resource,
-      status: 'pending',
+  const reset = await db.$transaction(async (tx) => {
+    const result = await tx.processedContent.updateMany({
+      where: {
+        id: bookmark.processedContentId,
+        OR: [{ status: 'failed' }, { status: 'done', indexedAt: null, errorMessage: 'Semantic index unavailable' }],
+      },
+      data: { status: bookmark.processedContent.processedAt ? 'indexing' : 'pending', errorMessage: null },
+    });
+    if (result.count) {
+      await tx.bookmark.updateMany({
+        where: { processedContentId: bookmark.processedContentId },
+        data: { status: bookmark.processedContent.processedAt ? 'done' : 'processing', errorMessage: null },
+      });
     }
+    return result.count;
   });
 
-  // Link bookmark to new ProcessedContent
-  await db.bookmark.update({
-    where: { id: bookmark.id },
-    data: {
-      processedContentId: newProcessedContent.id,
-      status: 'processing',
-      errorMessage: null,
-    }
-  });
-
-  // Update old ProcessedContent to mark it as superseded (cleanup later)
-  await db.processedContent.update({
-    where: { id: bookmark.processedContent.id },
-    data: { status: 'superseded' }
-  });
-
-  // Enqueue the new processing job
-  await enqueueProcessing(newProcessedContent.id);
-
-  return NextResponse.json({ id: bookmark.id, status: 'processing', message: 'Retry enqueued' });
+  if (!reset) return NextResponse.json({ error: 'There is no failed processing to retry' }, { status: 409 });
+  return NextResponse.json({ id, status: 'processing' });
 }

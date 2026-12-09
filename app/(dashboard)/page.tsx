@@ -44,7 +44,6 @@ function DashboardPageComponent() {
     setPlatform(value);
   }, []);
 
-  // SSE for live processing status updates
   const handleUpdate = useCallback(() => {
     refetch();
   }, [refetch]);

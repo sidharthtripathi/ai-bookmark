@@ -1,68 +1,30 @@
 'use client';
 
-import { useState, useEffect, useRef, memo } from 'react';
+import { useState, useEffect, memo } from 'react';
 import { BookmarkCard } from './BookmarkCard';
-import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent } from '@/components/ui/card';
 import { AlertTriangle, Trash2, RefreshCw } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
-import { useDeleteBookmark } from '@/lib/hooks';
+import { useDeleteBookmark, type Bookmark } from '@/lib/hooks';
 
 interface BookmarkGridProps {
-  bookmarks: any[];
+  bookmarks: Bookmark[];
   isLoading?: boolean;
   onUpdate?: () => void;
 }
 
 export const BookmarkGrid = memo(function BookmarkGrid({ bookmarks, isLoading = false, onUpdate }: BookmarkGridProps) {
-  const [liveFailed, setLiveFailed] = useState<any[]>([]);
   const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set());
-  const esRef = useRef<EventSource | null>(null);
+  const done = bookmarks.filter(b => ['done', 'unavailable'].includes(b.status));
+  const processing = bookmarks.filter(b => ['processing', 'pending'].includes(b.status));
+  const allFailed = bookmarks.filter(b => b.status === 'failed');
 
-  const deleteBookmark = useDeleteBookmark();
-
-  // SSE connection - stable across renders
   useEffect(() => {
-    if (!esRef.current) {
-      esRef.current = new EventSource('/api/bookmarks/stream');
-
-      esRef.current.onmessage = (e) => {
-        try {
-          const data = JSON.parse(e.data);
-          if (data.type === 'status_update' && data.bookmarks) {
-            const newFailed = data.bookmarks.filter((b: any) => b.status === 'failed');
-            // Only update if the failed ids actually changed
-            setLiveFailed(prev => {
-              const prevIds = new Set(prev.map(p => p.id));
-              const newIds = new Set(newFailed.map((n: any) => n.id));
-              const hasChanged = newFailed.length !== prev.length ||
-                newFailed.some((n: any) => !prevIds.has(n.id));
-              return hasChanged ? newFailed : prev;
-            });
-          }
-        } catch {}
-      };
-    }
-
-    return () => {
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-    };
-  }, []);
-
-  const done = bookmarks.filter((b) => b.status === 'done');
-  const processing = bookmarks.filter(
-    (b) => b.status === 'processing' || b.status === 'pending'
-  );
-  const failed = bookmarks.filter((b) => b.status === 'failed');
-  const allFailed = [...failed];
-  liveFailed.forEach(lf => {
-    if (!allFailed.find(f => f.id === lf.id)) {
-      allFailed.push(lf);
-    }
-  });
+    if (!processing.length || !onUpdate) return;
+    const timer = setInterval(onUpdate, 3000);
+    return () => clearInterval(timer);
+  }, [onUpdate, processing.length]);
 
   // Show empty state when no bookmarks exist
   if (bookmarks.length === 0 && !isLoading) {
@@ -111,8 +73,11 @@ export const BookmarkGrid = memo(function BookmarkGrid({ bookmarks, isLoading = 
                 onRetry={async (id) => {
                   setRetryingIds(prev => new Set(prev).add(id));
                   try {
-                    await fetch(`/api/bookmarks/${id}/retry`, { method: 'POST' });
+                    const response = await fetch(`/api/bookmarks/${id}/retry`, { method: 'POST' });
+                    if (!response.ok) throw new Error('Could not retry processing');
                     onUpdate?.();
+                  } catch {
+                    toast.error('Could not retry processing');
                   } finally {
                     setRetryingIds(prev => {
                       const next = new Set(prev);
@@ -134,7 +99,7 @@ export const BookmarkGrid = memo(function BookmarkGrid({ bookmarks, isLoading = 
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {processing.map((b) => (
-              <ProcessingCardSkeleton key={b.id} />
+              <BookmarkCard key={b.id} bookmark={b} onDelete={onUpdate} onUpdate={onUpdate} />
             ))}
           </div>
         </section>
@@ -167,7 +132,7 @@ function FailedCard({
   isRetrying,
   onRetry,
 }: {
-  bookmark: any;
+  bookmark: Bookmark;
   onDelete?: () => void;
   isRetrying?: boolean;
   onRetry?: (id: string) => void;
@@ -248,22 +213,4 @@ function getFriendlyErrorMessage(errorMessage: string | null | undefined): strin
     return 'This URL could not be processed for security reasons.';
   }
   return 'Something went wrong. You can retry or discard this bookmark.';
-}
-
-function ProcessingCardSkeleton() {
-  return (
-    <Card>
-      <CardContent className="p-0">
-        <Skeleton className="aspect-video rounded-none" />
-        <div className="p-3 space-y-2">
-          <Skeleton className="h-4 w-3/4" />
-          <Skeleton className="h-3 w-1/2" />
-          <div className="flex gap-1">
-            <Skeleton className="h-5 w-12" />
-            <Skeleton className="h-5 w-16" />
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  );
 }

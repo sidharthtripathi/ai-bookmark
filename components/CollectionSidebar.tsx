@@ -48,8 +48,8 @@ export const CollectionSidebar = memo(function CollectionSidebar() {
       setNewName('');
       setCreating(false);
       toast.success('Collection created');
-    } catch (error: any) {
-      toast.error('Failed to create collection', { description: error.message });
+    } catch (error) {
+      toast.error('Failed to create collection', { description: error instanceof Error ? error.message : undefined });
     }
   }
 
@@ -61,8 +61,8 @@ export const CollectionSidebar = memo(function CollectionSidebar() {
       await updateCollection.mutateAsync({ id: editingId, data: { name: editName.trim() } });
       setEditingId(null);
       toast.success('Collection updated');
-    } catch (error: any) {
-      toast.error('Failed to update collection', { description: error.message });
+    } catch (error) {
+      toast.error('Failed to update collection', { description: error instanceof Error ? error.message : undefined });
     }
   }
 
@@ -70,8 +70,8 @@ export const CollectionSidebar = memo(function CollectionSidebar() {
     try {
       await deleteCollection.mutateAsync(id);
       toast.success('Collection deleted');
-    } catch (error: any) {
-      toast.error('Failed to delete collection', { description: error.message });
+    } catch (error) {
+      toast.error('Failed to delete collection', { description: error instanceof Error ? error.message : undefined });
     }
   }
 

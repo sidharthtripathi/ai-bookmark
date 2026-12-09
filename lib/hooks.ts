@@ -7,6 +7,7 @@ export interface Bookmark {
   originalUrl: string;
   personalNote?: string | null;
   status: string;
+  errorMessage?: string | null;
   tags?: string[];
   collection?: { id: string; name: string; emoji?: string | null } | null;
   processedContent: {

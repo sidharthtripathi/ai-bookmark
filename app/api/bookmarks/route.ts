@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { db } from '@/lib/db';
 import { processRawInput } from '@/lib/url-pipeline';
-import { enqueueProcessing, enqueuePineconeUpsert } from '@/lib/queue';
+import { extractUrl } from '@/lib/url-pipeline/extract-url';
+import type { Prisma } from '@prisma/client';
 
 const MAX_LIMIT = 100;
 const MAX_FIELD_LENGTH = 10000;
@@ -20,10 +21,9 @@ export async function GET(req: NextRequest) {
   const limit = Math.min(MAX_LIMIT, Math.max(1, parseInt(searchParams.get('limit') ?? '20') || 20));
   const skip = (page - 1) * limit;
 
-  const where: any = { userId: session.user.id };
+  const where: Prisma.BookmarkWhereInput = { userId: session.user.id };
   if (status) where.status = status;
-  if (platform) where.processedContent = { platform };
-  if (resource) where.processedContent = { ...where.processedContent, resource };
+  if (platform || resource) where.processedContent = { platform: platform ?? undefined, resource: resource ?? undefined };
   if (tags) {
     const tagArray = tags.split(',').map(t => t.trim()).filter(Boolean);
     if (tagArray.length > 0) {
@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
   const [bookmarks, total] = await Promise.all([
     db.bookmark.findMany({
       where,
-      include: { processedContent: true, collection: { select: { id: true, name: true, emoji: true } } },
+      include: { processedContent: { omit: { passages: true, embeddingValues: true, pendingVectors: true } }, collection: { select: { id: true, name: true, emoji: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
@@ -52,14 +52,14 @@ export async function POST(req: NextRequest) {
   const body = await req.json();
   const { url, personal_note, collection_id } = body;
 
-  if (!url) return NextResponse.json({ error: 'no_url_found', message: 'No valid URL detected in your input.' }, { status: 400 });
+  if (typeof url !== 'string' || !url) return NextResponse.json({ error: 'no_url_found', message: 'No valid URL detected in your input.' }, { status: 400 });
 
   // Enforce field length limits to prevent DoS
-  if (url.length > 2000 || (personal_note && personal_note.length > MAX_FIELD_LENGTH)) {
+  if (url.length > 2000 || (personal_note != null && (typeof personal_note !== 'string' || personal_note.length > MAX_FIELD_LENGTH))) {
     return NextResponse.json({ error: 'Input too long' }, { status: 400 });
   }
 
-  const classified = await processRawInput(url);
+  const classified = processRawInput(url);
   if (!classified.valid) {
     return NextResponse.json({ error: 'unsupported_url', message: classified.reason }, { status: 400 });
   }
@@ -83,55 +83,41 @@ export async function POST(req: NextRequest) {
     finalCollectionId = defaultCollection?.id ?? null;
   }
 
-  // Check for existing bookmark (user-level deduplication)
-  const existing = await db.bookmark.findFirst({
-    where: { userId: session.user.id, processedContent: { normalisedUrl: classified.normalised } }
+  const bookmark = await db.$transaction(async (tx) => {
+    const legacy = classified.platform === 'youtube' && ['video', 'short'].includes(classified.resource) && 'videoId' in classified
+      ? { normalisedUrl: 'https://www.youtube.com/shorts/' + classified.videoId }
+      : classified.platform === 'twitter' && classified.resource === 'tweet'
+        ? { platform: 'twitter', normalisedUrl: { endsWith: '/status/' + classified.tweetId } }
+        : undefined;
+    // Reuse existing resources saved before URL normalization changed.
+    const existing = legacy ? await tx.processedContent.findFirst({
+      where: { OR: [{ normalisedUrl: classified.normalised }, legacy] },
+      orderBy: { createdAt: 'asc' },
+    }) : null;
+    const canonicalUrl = existing?.normalisedUrl ?? classified.normalised;
+    const content = await tx.processedContent.upsert({
+      where: { normalisedUrl: canonicalUrl },
+      create: {
+        normalisedUrl: classified.normalised,
+        platform: classified.platform,
+        resource: classified.resource,
+      },
+      update: { normalisedUrl: canonicalUrl },
+    });
+
+    return tx.bookmark.upsert({
+      where: { userId_processedContentId: { userId: session.user.id, processedContentId: content.id } },
+      update: {},
+      create: {
+        userId: session.user.id,
+        processedContentId: content.id,
+        originalUrl: extractUrl(url) ?? classified.normalised,
+        personalNote: personal_note ?? null,
+        collectionId: finalCollectionId,
+        status: ['done', 'unavailable', 'failed'].includes(content.status) ? content.status : 'processing',
+      },
+    });
   });
-  if (existing) {
-    return NextResponse.json({ id: existing.id, status: existing.status });
-  }
-
-  // Cache lookup — find or create ProcessedContent
-  // IMPORTANT: Only reuse successfully processed content.
-  // Failed/pending content is NOT reused across users — create fresh to allow retry.
-  const cachedContent = await db.processedContent.findUnique({
-    where: { normalisedUrl: classified.normalised }
-  });
-
-  const shouldReuse = cachedContent && cachedContent.status === 'done';
-
-  // Create bookmark with cached content or fresh content
-  const contentId = shouldReuse
-    ? cachedContent!.id
-    : (await db.processedContent.create({
-        data: {
-          normalisedUrl: classified.normalised,
-          platform: classified.platform,
-          resource: 'resource' in classified ? (classified as any).resource : 'article',
-          status: 'pending',
-        }
-      })).id;
-
-  if (!shouldReuse) {
-    await enqueueProcessing(contentId);
-  }
-
-  // Create bookmark
-  const bookmark = await db.bookmark.create({
-    data: {
-      userId: session.user.id,
-      processedContentId: contentId,
-      originalUrl: url,
-      personalNote: personal_note ?? null,
-      collectionId: finalCollectionId,
-      status: shouldReuse ? 'done' : 'processing',
-    }
-  });
-
-  // If reusing done content, still need to upsert the Pinecone vector for this bookmark
-  if (shouldReuse && cachedContent!.embeddingValues) {
-    await enqueuePineconeUpsert(bookmark.id, contentId);
-  }
 
   return NextResponse.json({ id: bookmark.id, status: bookmark.status }, { status: 201 });
 }

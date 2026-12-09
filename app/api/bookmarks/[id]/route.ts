@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/auth';
 import { db } from '@/lib/db';
-import { deleteBookmarkVector } from '@/lib/pinecone';
+import type { Prisma } from '@prisma/client';
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -10,7 +10,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const { id } = await params;
   const bookmark = await db.bookmark.findFirst({
     where: { id, userId: session.user.id },
-    include: { processedContent: true, collection: { select: { id: true, name: true, emoji: true } } }
+    include: { processedContent: { omit: { passages: true, embeddingValues: true, pendingVectors: true } }, collection: { select: { id: true, name: true, emoji: true } } }
   });
 
   if (!bookmark) return NextResponse.json({ error: 'Not found' }, { status: 404 });
@@ -48,7 +48,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (!bookmark) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   // Build update data
-  const updateData: any = {
+  const updateData: Prisma.BookmarkUncheckedUpdateInput = {
     personalNote: personal_note !== undefined ? personal_note : undefined,
     collectionId: collection_id !== undefined ? collection_id : undefined,
   };
@@ -79,24 +79,8 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
   const { id } = await params;
-  const bookmark = await db.bookmark.findFirst({
-    where: { id, userId: session.user.id },
-    include: { processedContent: { include: { bookmarks: { select: { id: true } } } } }
-  });
-  if (!bookmark) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-
-  const processedContentId = bookmark.processedContentId;
-  const otherBookmarksCount = bookmark.processedContent.bookmarks.filter(b => b.id !== bookmark.id).length;
-
-  await deleteBookmarkVector(id).catch(() => { /* ignore vector deletion errors */ });
-  await db.bookmark.delete({ where: { id } });
-
-  // If this was the last bookmark referencing this ProcessedContent, clean it up
-  if (otherBookmarksCount === 0) {
-    await db.processedContent.delete({ where: { id: processedContentId } }).catch(() => {
-      // Ignore if already deleted (race condition)
-    });
-  }
+  const { count } = await db.bookmark.deleteMany({ where: { id, userId: session.user.id } });
+  if (!count) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   return NextResponse.json({ success: true });
 }

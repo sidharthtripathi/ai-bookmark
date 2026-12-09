@@ -48,18 +48,21 @@ model ProcessedContent {
   authorHandle       String?
   thumbnailUrl       String?
   searchableContext  String?
+  passages           String[]     @default([])
   embeddingValues    Float[]
 
   status             String     @default("pending")
   errorMessage       String?
 
   processedAt        DateTime?
+  indexedAt          DateTime?
+  pendingVectors     Json?
   createdAt          DateTime   @default(now())
 
   bookmarks          Bookmark[]
 
   @@index([normalisedUrl])
-  @@index([status])
+  @@index([status, createdAt])
 }
 
 model Bookmark {

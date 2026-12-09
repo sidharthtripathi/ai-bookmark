@@ -1,4 +1,4 @@
-export function ProcessingCard({ bookmark }: { bookmark?: any }) {
+export function ProcessingCard({ bookmark }: { bookmark?: { status: string } }) {
   return (
     <div className="bg-white rounded-lg border border-gray-200 p-4 animate-pulse">
       <div className="flex gap-3">

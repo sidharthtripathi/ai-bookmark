@@ -1,24 +1,15 @@
 import { Queue } from 'bullmq';
 
-function getRedisConnection() {
-  const url = process.env.REDIS_URL!;
-  return { connection: { url } };
-}
+export const QUEUE_NAME = 'bookmark-enrichment';
+export const queueConnection = { url: process.env.REDIS_URL! };
+export const processingQueue = new Queue<{ contentId: string }>(QUEUE_NAME, { connection: queueConnection });
 
-export const processingQueue = new Queue('content-processing', getRedisConnection());
-
-export async function enqueueProcessing(processedContentId: string) {
-  await processingQueue.add('process', { processedContentId }, {
+export async function enqueueProcessing(contentId: string) {
+  await processingQueue.add('process', { contentId }, {
+    jobId: contentId,
     attempts: 3,
     backoff: { type: 'exponential', delay: 5000 },
-    removeOnComplete: 100,
-    removeOnFail: 50,
-  });
-}
-
-export async function enqueuePineconeUpsert(bookmarkId: string, processedContentId: string) {
-  await processingQueue.add('pinecone-upsert', { bookmarkId, processedContentId }, {
-    attempts: 3,
-    backoff: { type: 'exponential', delay: 2000 },
+    removeOnComplete: true,
+    removeOnFail: true,
   });
 }

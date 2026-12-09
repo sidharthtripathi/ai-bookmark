@@ -1,67 +1,33 @@
-import { S3Client } from '@aws-sdk/client-s3';
-import { Upload } from '@aws-sdk/lib-storage';
-import { assertUrlSafe } from './url-validator';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { fetchPublic } from './url-validator';
 
-const s3Endpoint = process.env.S3_ENDPOINT;
-const s3 = new S3Client({
-  region: s3Endpoint ? 'us-east-1' : 'auto',
-  endpoint: s3Endpoint ?? `https://${process.env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  forcePathStyle: Boolean(s3Endpoint),
-  credentials: {
-    accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-  },
-});
-
-const BUCKET = process.env.R2_BUCKET!;
-
-/**
- * Upload a thumbnail (image buffer or CDN URL) to object storage.
- * Returns the public thumbnail URL.
- * SSRF protection: URL source is validated before fetching.
- */
-export async function uploadThumbnailToStorage(
-  source: string | Buffer,
-  contentId: string
-): Promise<string> {
-  const key = `thumbnails/${contentId}`;
-
-  let buffer: Buffer;
-  if (typeof source === 'string') {
-    // Validate URL against SSRF before fetching
-    assertUrlSafe(source);
-    const response = await fetch(source, {
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!response.ok) throw new Error(`Failed to download thumbnail: ${response.status}`);
-    buffer = Buffer.from(await response.arrayBuffer());
-  } else {
-    buffer = source;
-  }
-
-  const upload = new Upload({
-    client: s3,
-    params: {
-      Bucket: BUCKET,
-      Key: key,
-      Body: buffer,
-      ContentType: 'image/jpeg',
-    },
+export async function uploadThumbnailToStorage(source: string, contentId: string): Promise<string | null> {
+  if (process.env.THUMBNAIL_STORAGE === 'none') return null;
+  const bucket = process.env.S3_BUCKET || process.env.R2_BUCKET;
+  const baseUrl = process.env.S3_PUBLIC_URL || process.env.R2_PUBLIC_URL;
+  if (!bucket || !baseUrl) return null;
+  const r2 = process.env.R2_ACCOUNT_ID;
+  const endpoint = process.env.S3_ENDPOINT || (r2 ? 'https://' + r2 + '.r2.cloudflarestorage.com' : undefined);
+  const accessKeyId = process.env.S3_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY;
+  const { body, contentType } = await fetchPublic(source, { limit: 5_000_000, types: /^image\/(jpeg|png|webp|gif|avif)(;|$)/i });
+  const storageUrl = new URL(baseUrl);
+  if (!['http:', 'https:'].includes(storageUrl.protocol)) throw new Error('Invalid thumbnail public URL');
+  const key = 'thumbnails/' + contentId;
+  const s3 = new S3Client({
+    endpoint,
+    forcePathStyle: Boolean(process.env.S3_ENDPOINT),
+    region: process.env.S3_REGION || (r2 && !process.env.S3_ENDPOINT ? 'auto' : 'us-east-1'),
+    ...(accessKeyId && secretAccessKey ? { credentials: { accessKeyId, secretAccessKey } } : {}),
   });
-
-  await upload.done();
-
-  const publicUrl = process.env.R2_PUBLIC_URL ?? `https://${BUCKET}.r2.dev`;
-  return `${publicUrl}/${key}`;
+  try {
+    await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body, ContentType: contentType }), { abortSignal: AbortSignal.timeout(10000) });
+  } finally {
+    s3.destroy();
+  }
+  return baseUrl.replace(/\/$/, '') + '/' + key;
 }
 
-/**
- * Download a buffer from a URL.
- * SSRF protection: URL is validated before fetching.
- */
 export async function downloadBuffer(url: string): Promise<Buffer> {
-  assertUrlSafe(url);
-  const response = await fetch(url, { signal: AbortSignal.timeout(10000) });
-  if (!response.ok) throw new Error(`Failed to download buffer: ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  return (await fetchPublic(url, { limit: 5_000_000, types: /^image\/(jpeg|png|webp|gif|avif)(;|$)/i })).body;
 }

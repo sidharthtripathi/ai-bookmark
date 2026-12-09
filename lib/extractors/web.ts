@@ -1,93 +1,46 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
-import { parseGeminiJson } from '../gemini-helpers';
-import type { BookmarkAIResult } from '../gemini-helpers';
 import { JSDOM } from 'jsdom';
 import { Readability } from '@mozilla/readability';
+import { ContentUnavailable, fetchPublic } from '../url-validator';
 
-const genai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-
-export async function extractWebPage(normalisedUrl: string): Promise<BookmarkAIResult> {
-  let thumbnailUrl: string | null = null;
-
+export async function extractWebPage(url: string) {
+  const response = await fetchPublic(url, { accept: 'text/html', types: /^(text\/html|application\/xhtml\+xml)/i });
+  const dom = new JSDOM(response.body.toString('utf8'), { url: response.url });
   try {
-    const model = genai.getGenerativeModel({ model: 'gemini-2.0-flash' });
-
-    const result = await model.generateContent({
-      contents: [{
-        role: 'user',
-        parts: [{
-          text: `Analyze this webpage: ${normalisedUrl}
-
-Return a JSON object with exactly these fields:
-- title: string (page or article title)
-- summary: string (3-5 sentences covering the main argument, findings, or content)
-- key_topics: string[] (5-10 concepts or subjects)
-- category: string (pick exactly ONE: Technology | Science | Health | Finance | Business | Design | Education | Entertainment | News | Food | Travel | Sports | Philosophy | History | Art | Other)
-- content_type: string ("Article" | "Blog Post" | "News" | "Documentation" | "Recipe" | "Research Paper" | "Product Page" | "Tutorial" | "Other")
-- author: string | null (author name or publication name if found, else null)
-- searchable_context: string (all specific names, methodologies, product names, book references, named frameworks, terminology — optimised for semantic search)
-- thumbnail_url: string | null (the Open Graph og:image URL if the page has one, else null)
-
-Return ONLY valid JSON. No markdown fences, no explanation.`
-        }]
-      }]
-    });
-
-    return parseGeminiJson(result.response.text());
-  } catch {
-    // Fallback: fetch HTML and extract readable content
-    const response = await fetch(normalisedUrl, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BookmarkBot/1.0)' },
-      signal: AbortSignal.timeout(10000),
-    });
-
-    if (!response.ok) throw new Error(`Failed to fetch webpage: ${response.status}`);
-
-    const html = await response.text();
-
-    // Extract og:image for thumbnail
-    const ogMatch = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i)
-      || html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']/i);
-    if (ogMatch) thumbnailUrl = ogMatch[1];
-
-    // Use Readability to extract article content
-    const dom = new JSDOM(html);
-    const reader = new Readability(dom.window.document);
-    const article = reader.parse();
-
-    const pageText = `
-Title: ${article?.title ?? 'Unknown'}
-Content: ${article?.textContent ?? html.slice(0, 5000)}
-    `.trim();
-
-    const model = genai.getGenerativeModel({ model: 'gemini-2.0-flash' });
-    const result = await model.generateContent({
-      contents: [{
-        role: 'user',
-        parts: [{
-          text: `Analyze this webpage content and return a JSON object:
-
----
-${pageText}
----
-
-Return a JSON object with exactly these fields:
-- title: string (page or article title)
-- summary: string (3-5 sentences covering the main argument, findings, or content)
-- key_topics: string[] (5-10 concepts or subjects)
-- category: string (pick exactly ONE: Technology | Science | Health | Finance | Business | Design | Education | Entertainment | News | Food | Travel | Sports | Philosophy | History | Art | Other)
-- content_type: string ("Article" | "Blog Post" | "News" | "Documentation" | "Recipe" | "Research Paper" | "Product Page" | "Tutorial" | "Other")
-- author: string | null (author name or publication name if found, else null)
-- searchable_context: string (all specific names, methodologies, product names, book references, named frameworks, terminology — optimised for semantic search)
-- thumbnail_url: string | null (${thumbnailUrl ? `"${thumbnailUrl}"` : 'null'})
-
-Return ONLY valid JSON.`
-        }]
-      }]
-    });
-
-    const aiResult = parseGeminiJson(result.response.text());
-    aiResult.thumbnail_url = aiResult.thumbnail_url ?? thumbnailUrl;
-    return aiResult;
+    const document = dom.window.document;
+    if (document.querySelector('input[type="password"]') || document.querySelector('[itemprop="isAccessibleForFree"][content="false"]')) {
+      throw new ContentUnavailable('Page requires access');
+    }
+    const metadata = (property: string) =>
+      document.querySelector<HTMLMetaElement>('meta[property="' + property + '"], meta[name="' + property + '"]')?.content;
+    const title = metadata('og:title') ?? document.title;
+    const thumbnail = metadata('og:image');
+    const description = metadata('og:description') ?? metadata('description');
+    const products: string[] = [];
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        const data = JSON.parse(script.textContent ?? '');
+        for (const node of [data, ...[data].flat().flatMap(item => item?.['@graph'] ?? [])].flat()) {
+          if (![node?.['@type']].flat().includes('Product')) continue;
+          const offers = [node.offers].flat().filter(Boolean).map(offer => [offer.price, offer.priceCurrency].filter(Boolean).join(' '));
+          products.push([node.name, node.brand?.name ?? node.brand, node.description, ...offers].filter(value => typeof value === 'string').join('\n'));
+        }
+      } catch { /* Ignore malformed optional structured metadata. */ }
+    }
+    const article = new Readability(document).parse();
+    const text = [products.join('\n'), article?.textContent?.trim(), description].filter(Boolean).join('\n').slice(0, 50000);
+    if (text.length < 80 && !products.length) throw new ContentUnavailable('No readable public content');
+    return {
+      title: (title || article?.title || new URL(url).hostname).slice(0, 400),
+      summary: (description || article?.excerpt || text).trim().slice(0, 350),
+      key_topics: [],
+      category: products.length ? 'Product' : 'Web',
+      content_type: products.length ? 'Product' : 'Article',
+      author: article?.byline ?? null,
+      searchable_context: '',
+      source_text: text,
+      thumbnail_url: thumbnail ? new URL(thumbnail, response.url).href : null,
+    };
+  } finally {
+    dom.window.close();
   }
 }

@@ -14,7 +14,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     where: { id, userId: session.user.id },
     include: {
       bookmarks: {
-        include: { processedContent: true },
+        include: { processedContent: { omit: { passages: true, embeddingValues: true, pendingVectors: true } } },
         orderBy: { createdAt: 'desc' }
       }
     }

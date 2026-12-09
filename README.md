@@ -1,31 +1,13 @@
 # AI Bookmark Saver
 
-A full-stack bookmark manager with AI-powered content extraction and semantic search. Save URLs from YouTube, Twitter, Instagram, Reddit, and the web — AI extracts title, summary, topics, and thumbnail, then makes everything searchable.
-
-## Architecture
-
-- **Next.js 16** (App Router, React 19)
-- **PostgreSQL** + **Prisma** — user data, bookmarks, content cache
-- **Redis** + **BullMQ** — async job queue for AI processing
-- **Qdrant** — vector database for semantic search (self-hosted via Docker)
-- **Google Gemini AI** — content extraction & embeddings
-- **Apify** — Twitter/Instagram scraping
-- **S3-compatible storage** — SeaweedFS locally and Cloudflare R2 for hosted thumbnails
+Save a link and search for what you remember later. The app saves first, then retrieves public content in the background. Saves of the same normalized resource share one processing record. Unavailable links remain searchable by URL, notes, and tags. Search combines keyword matches with semantic passage matches when Gemini is configured.
 
 ## Local setup
 
-Use Node.js 24, npm, and Docker Compose. The web app and worker run on the host. Compose runs the services below on loopback with volumes and a network scoped to `ai-bookmark`.
+Use Node.js 24, npm, and Docker Compose. From the project root:
 
-| Service | Local address |
-|---------|---------------|
-| Web app | `http://127.0.0.1:3037` |
-| PostgreSQL | `127.0.0.1:15437` (database and role `ai_bookmark`) |
-| Redis | `127.0.0.1:16397` (logical database 1) |
-| Qdrant | `http://127.0.0.1:16337` |
-| S3 thumbnail storage | `http://127.0.0.1:18337` (bucket `ai-bookmark-thumbnails`) |
-
-1. Copy `.env.example` to `.env`. Set `AUTH_SECRET` to the output of `openssl rand -hex 32`. For a fresh local database, set `BOOKMARK_DB_PASSWORD` and use the same value in `DATABASE_URL`. The database password is initialized when the Docker volume is first created.
-2. Start the services and initialize the development database.
+1. Copy `.env.example` to `.env` if you have no local environment file. Generate an auth secret with `openssl rand -hex 32`. Set `AUTH_SECRET` to that value. The checked-in infrastructure defaults work with Compose. If you choose a different password for a fresh database, set it in both `BOOKMARK_DB_PASSWORD` and `DATABASE_URL`. An existing database volume retains its original password.
+2. Start the backing services and set up the development database.
 
    ```bash
    docker compose up -d --wait
@@ -34,105 +16,44 @@ Use Node.js 24, npm, and Docker Compose. The web app and worker run on the host.
    npm run db:push
    ```
 
-3. Run the web app and worker in separate terminals.
+3. Run the web server and worker in separate terminals.
 
    ```bash
    npm run dev -- --hostname 127.0.0.1 --port 3037
+   ```
+
+   ```bash
    npm run worker
    ```
 
-4. Open `http://127.0.0.1:3037` and use email/password registration. Use `docker compose stop` to stop the Docker services and retain their data.
+4. Open http://127.0.0.1:3037 and register with email and password. Use `docker compose stop` to stop the services while retaining their data.
 
-The thumbnail store is unauthenticated and intended for loopback development. `S3_ENDPOINT` enables this local store. For Cloudflare R2, remove it and set `R2_ACCOUNT_ID` and the other `R2_*` values for your bucket.
+## Which credentials do I need?
 
-## API keys
+| Feature | Configuration |
+|---|---|
+| Save links and search available text by keyword | No external API keys. Use the required settings at the top of `.env.example`. |
+| Semantic search and YouTube video enrichment | `GEMINI_API_KEY`. Optionally override `GEMINI_GENERATION_MODEL`. The default is Gemini 3.5 Flash-Lite with Gemini Embedding 2 for search. |
+| Public Instagram posts and profiles, and X fallback/profile extraction | `APIFY_API_TOKEN`. For Instagram videos, the worker uses a subtitle file if the source supplies one. Set `INSTAGRAM_TRANSCRIBE=true` and install `ffmpeg` on the worker to transcribe bounded video downloads with Gemini. The worker sends the audio for transcription. Alternatively, set `INSTAGRAM_TRANSCRIBE=apify` to request the Reel actor’s metered transcript add-on. |
+| Grok for public X posts | Optional `XAI_API_KEY`. The worker accepts Grok results only when the response cites the requested post ID. The Apify path remains available as fallback when configured. |
+| Google login | Set both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. The local redirect URI is `http://127.0.0.1:3037/api/auth/callback/google`. |
+| Authenticated Qdrant | Optional `QDRANT_API_KEY`. The local Compose service needs no key. |
 
-| Service | Used for |
-|---------|----------|
-| Google OAuth | Optional Google sign-in |
-| Gemini API | AI extraction and semantic search. The existing extractors still need a migration off the retired `gemini-2.0-flash` model. |
-| Apify | X and Instagram extraction |
-| Cloudflare R2 | Optional hosted thumbnail storage |
-| Reddit user agent | Optional override via `REDDIT_USER_AGENT` |
+## Thumbnail storage
 
-### Getting Google OAuth Credentials
+Set one storage configuration. Local SeaweedFS is preconfigured in the template. `THUMBNAIL_STORAGE=none` disables thumbnail uploads.
 
-1. Go to [console.cloud.google.com](https://console.cloud.google.com)
-2. Create a project → APIs & Services → Credentials → OAuth 2.0 Client ID
-3. Set authorized redirect URI to `http://127.0.0.1:3037/api/auth/callback/google`
-4. Copy Client ID and Secret to `.env`
+| Backend | Settings |
+|---|---|
+| Local SeaweedFS | Use the supplied `S3_*` values and the local bucket. |
+| Cloudflare R2 | Set `S3_ENDPOINT` to the R2 account endpoint, `S3_REGION=auto`, and set the bucket, two access keys, and the public bucket URL. |
+| AWS S3 | Clear `S3_ENDPOINT`. Set region, bucket, and public base URL. Supply credentials via the worker’s AWS role or set the two access keys. |
 
-### Getting Gemini API Key
+Existing `R2_*` settings are accepted as fallbacks. For an existing checkout, keep the values in your local `.env` and use the template when adding optional providers. The updated worker builds the new passage index from stored text for previously processed bookmarks when Gemini is enabled.
 
-1. Go to [aistudio.google.com](https://aistudio.google.com)
-2. Click Get API Key → Create API key
-3. Copy to `.env` as `GEMINI_API_KEY`
+## Checks and runtime
 
-### Getting Apify Token
-
-1. Sign up at [apify.com](https://apify.com)
-2. Go to Settings → API Token → Copy
-3. The free tier is sufficient for testing
-
-### Setting Up R2 (or any S3-compatible storage)
-
-1. In Cloudflare Dash, create an R2 bucket named `thumbnails`
-2. Create an R2 token with Object Read/Write permissions
-3. Copy Account ID, Access Key, Secret Key, and bucket name to `.env`
-4. Set `R2_PUBLIC_URL` to your bucket's public URL (e.g., `https://thumbnails.your-domain.com`)
-
-## Scripts
-
-```bash
-npm run dev        # Next.js dev server
-npm run worker     # BullMQ worker (tsx watch)
-npm run build      # Production build
-npm run start      # Production server
-npm run lint       # ESLint
-npm run db:generate  # Prisma client
-npm run db:push     # Push schema (dev)
-npm run db:migrate  # Run migrations
-npm run db:studio   # Prisma Studio
-```
-
-## Project Structure
-
-```
-app/
-├── (auth)/           # Login & register pages
-├── (dashboard)/      # Protected dashboard pages
-│   ├── page.tsx      # All bookmarks
-│   ├── search/       # Semantic search
-│   └── collections/  # Collection view
-└── api/
-    ├── auth/         # NextAuth + registration
-    ├── bookmarks/    # CRUD + search + status
-    └── collections/  # Collection CRUD
-
-lib/
-├── db.ts             # Prisma client singleton
-├── queue.ts          # BullMQ queue
-├── storage.ts        # S3-compatible thumbnail storage
-├── embeddings.ts      # Gemini embedding generation
-├── pinecone.ts        # Qdrant vector DB operations
-├── url-pipeline/     # URL extraction, redirect resolution, SSRF validation, classification
-│   ├── index.ts
-│   ├── extract-url.ts
-│   ├── resolve-redirects.ts
-│   └── classify-url.ts
-├── url-validator.ts
-└── extractors/       # Platform-specific content extractors
-    ├── web.ts
-    ├── youtube-video.ts
-    ├── youtube-channel.ts
-    ├── twitter.ts
-    ├── instagram.ts
-    └── reddit.ts
-
-worker/
-├── index.ts          # BullMQ worker entry
-├── processor.ts      # Content extraction job handler
-└── pinecone-worker.ts # Vector upsert job handler
-
-prisma/schema.prisma  # Database schema
-```
+- `npm test` runs bookmark, normalization, search-text, and URL safety tests.
+- `npx tsc --noEmit` runs the type check.
+- `npm run build` builds the web app. Use `npm run start` for the web process and `npm run worker:prod` for the worker process.
+- PostgreSQL stores shared content and per-user bookmarks. Redis and BullMQ run enrichment. Qdrant stores semantic passage vectors. Thumbnail storage uses the S3 API.

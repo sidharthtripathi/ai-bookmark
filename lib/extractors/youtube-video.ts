@@ -1,18 +1,17 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { generateContent } from '../gemini';
+import { ContentUnavailable } from '../url-validator';
 import { BookmarkAIResult, parseGeminiJson } from '../gemini-helpers';
 
-const genai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
 
 export async function extractYouTubeVideo(normalisedUrl: string): Promise<BookmarkAIResult> {
-  const model = genai.getGenerativeModel({ model: 'gemini-2.0-flash' });
 
-  const result = await model.generateContent({
+  const metadata = await fetchYouTubeOEmbed(normalisedUrl);
+  const result = await generateContent({
     contents: [{
       role: 'user',
       parts: [
         {
           fileData: {
-            mimeType: 'video/*',
             fileUri: normalisedUrl,
           }
         },
@@ -24,7 +23,7 @@ export async function extractYouTubeVideo(normalisedUrl: string): Promise<Bookma
 - category: string (pick exactly ONE: Technology | Science | Health | Finance | Business | Design | Education | Entertainment | News | Food | Travel | Sports | Philosophy | History | Art | Other)
 - content_type: string (pick ONE: Tutorial | Essay | Interview | Documentary | Short | Lecture | Review | Vlog | Debate | Other)
 - author: string (the YouTube channel name)
-- searchable_context: string (a dense paragraph including all specific frameworks, named techniques, people mentioned, book titles, product names, terminology — optimised for semantic search. This is the most important field.)
+- searchable_context: string (separate passages by topic. Keep timestamps, spoken or shown tool names, what each tool does, and pricing claims when stated. Preserve specific details even if absent from the title. Never invent details.)
 - thumbnail_url: string | null (always null — set by caller)
 
 Return ONLY valid JSON. No markdown fences, no explanation, no extra keys.`
@@ -33,7 +32,7 @@ Return ONLY valid JSON. No markdown fences, no explanation, no extra keys.`
     }]
   });
 
-  return parseGeminiJson(result.response.text());
+  return { ...parseGeminiJson(result), title: metadata.title, author: metadata.author_name, thumbnail_url: metadata.thumbnail_url };
 }
 
 /**
@@ -41,7 +40,8 @@ Return ONLY valid JSON. No markdown fences, no explanation, no extra keys.`
  */
 export async function fetchYouTubeOEmbed(url: string): Promise<{ title: string; author_name: string; thumbnail_url: string }> {
   const oEmbedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`;
-  const response = await fetch(oEmbedUrl);
-  if (!response.ok) throw new Error(`oEmbed failed: ${response.status}`);
+  const response = await fetch(oEmbedUrl, { redirect: 'error', signal: AbortSignal.timeout(8000) });
+  if ([401, 403, 404].includes(response.status)) throw new ContentUnavailable('Video is unavailable');
+  if (!response.ok) throw new Error('YouTube metadata temporarily unavailable');
   return response.json();
 }

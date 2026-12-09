@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
+import type { Bookmark, Collection } from '@/lib/hooks';
 import { BookmarkGrid } from '@/components/BookmarkGrid';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent } from '@/components/ui/card';
@@ -9,20 +10,22 @@ import { Card, CardContent } from '@/components/ui/card';
 export default function CollectionPage() {
   const params = useParams();
   const id = params.id as string;
-  const [collection, setCollection] = useState<any>(null);
+  const [collection, setCollection] = useState<(Collection & { bookmarks: Bookmark[] }) | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    async function fetchCollection() {
+  const fetchCollection = useCallback(async () => {
+    try {
       const res = await fetch(`/api/collections/${id}`);
       if (res.ok) {
         const data = await res.json();
         setCollection(data);
       }
+    } finally {
       setLoading(false);
     }
-    fetchCollection();
   }, [id]);
+
+  useEffect(() => { void fetchCollection(); }, [fetchCollection]);
 
   if (loading) {
     return (
@@ -68,7 +71,7 @@ export default function CollectionPage() {
           <p className="text-muted-foreground">No bookmarks in this collection</p>
         </div>
       ) : (
-        <BookmarkGrid bookmarks={collection.bookmarks ?? []} />
+        <BookmarkGrid bookmarks={collection.bookmarks ?? []} onUpdate={fetchCollection} />
       )}
     </div>
   );

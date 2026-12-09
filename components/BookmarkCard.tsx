@@ -1,10 +1,10 @@
 'use client';
 
+import { toast } from 'sonner';
 import { useState } from 'react';
 import { MoreHorizontal, ExternalLink, Trash2 } from 'lucide-react';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -19,8 +19,10 @@ interface BookmarkCardProps {
   bookmark: {
     id: string;
     originalUrl: string;
+    matchSnippet?: string | null;
     personalNote?: string | null;
     status: string;
+    errorMessage?: string | null;
     tags?: string[];
     collection?: { id: string; name: string; emoji?: string | null } | null;
     processedContent: {
@@ -57,6 +59,7 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 export function BookmarkCard({ bookmark, onDelete, onUpdate }: BookmarkCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const { processedContent: pc } = bookmark;
 
   return (
@@ -68,6 +71,7 @@ export function BookmarkCard({ bookmark, onDelete, onUpdate }: BookmarkCardProps
             <img
               src={pc.thumbnailUrl}
               alt=""
+              loading="lazy"
               className="w-full h-full object-cover"
             />
           </div>
@@ -93,7 +97,7 @@ export function BookmarkCard({ bookmark, onDelete, onUpdate }: BookmarkCardProps
 
         {/* Title */}
         <h3 className="font-semibold text-sm leading-snug line-clamp-2">
-          {pc.title ?? 'Untitled'}
+          {pc.title ?? bookmark.originalUrl}
         </h3>
 
         {/* Author */}
@@ -102,7 +106,29 @@ export function BookmarkCard({ bookmark, onDelete, onUpdate }: BookmarkCardProps
         )}
 
         {/* Summary */}
-        {pc.summary && (
+        {bookmark.matchSnippet && <p className="text-xs line-clamp-3">{bookmark.matchSnippet}</p>}
+        {!pc.summary && !bookmark.matchSnippet && (
+          <p className="text-xs text-muted-foreground">
+            {['pending', 'processing'].includes(bookmark.status) ? 'Checking for available content…' : 'Summary unavailable'}
+          </p>
+        )}
+        {bookmark.errorMessage === 'Semantic index unavailable' && onUpdate && (
+          <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={async () => {
+            setRetrying(true);
+            try {
+              const response = await fetch(`/api/bookmarks/${bookmark.id}/retry`, { method: 'POST' });
+              if (!response.ok) throw new Error('Retry failed');
+              onUpdate();
+            } catch {
+              toast.error('Could not retry search indexing');
+            } finally {
+              setRetrying(false);
+            }
+          }}>
+            Retry semantic indexing
+          </Button>
+        )}
+        {pc.summary && !bookmark.matchSnippet && (
           <p className="text-xs text-muted-foreground line-clamp-2">{pc.summary}</p>
         )}
 

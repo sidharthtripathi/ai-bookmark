@@ -1,33 +1,40 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { generateContent } from '../gemini';
+import { ContentUnavailable, fetchPublic } from '../url-validator';
 import type { ClassifiedUrl } from '../url-pipeline/classify-url';
 import { parseGeminiJson } from '../gemini-helpers';
 import type { BookmarkAIResult } from '../gemini-helpers';
 
-const genai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
 const REDDIT_USER_AGENT = process.env.REDDIT_USER_AGENT ?? 'BookmarkApp/1.0 (by /u/yourusername)';
 
-async function fetchRedditJson(normalisedUrl: string): Promise<any> {
-  const jsonUrl = normalisedUrl.replace(/\/?$/, '.json') + '?limit=50&raw_json=1';
-  const response = await fetch(jsonUrl, {
-    headers: {
-      'User-Agent': REDDIT_USER_AGENT,
-      'Accept': 'application/json',
-    },
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!response.ok) throw new Error(`Reddit JSON fetch failed: ${response.status}`);
-  return response.json();
+interface Listing<T> {
+  data?: { children?: { data: T }[] };
+}
+
+interface Community {
+  display_name?: string;
+  title?: string;
+  public_description?: string;
+  description?: string;
+  subscribers?: number;
+  icon_img?: string;
+  community_icon?: string;
+}
+
+async function fetchRedditJson<T>(url: string): Promise<T> {
+  const response = await fetchPublic(url, { userAgent: REDDIT_USER_AGENT, accept: 'application/json', types: /json/i });
+  return JSON.parse(response.body.toString('utf8'));
 }
 
 export async function extractRedditThread(classifiedUrl: ClassifiedUrl & { platform: 'reddit'; resource: 'thread'; valid: true }): Promise<BookmarkAIResult> {
-  const data = await fetchRedditJson(classifiedUrl.normalised);
+  type Post = { title?: string; subreddit?: string; author?: string; selftext?: string; url?: string; score?: number; num_comments?: number; thumbnail?: string; body?: string };
+  const data = await fetchRedditJson<Listing<Post>[]>(classifiedUrl.normalised + '.json?limit=15&raw_json=1');
 
   const post = data[0]?.data?.children?.[0]?.data;
   const comments = data[1]?.data?.children?.slice(0, 15)
-    .map((c: any) => c.data)
-    .filter((c: any) => c.body && c.body !== '[deleted]' && c.body !== '[removed]');
+    .map(c => c.data)
+    .filter((c): c is Post & { body: string } => Boolean(c.body && c.body !== '[deleted]' && c.body !== '[removed]'));
 
-  if (!post) throw new Error('Reddit post not found or removed');
+  if (!post) throw new ContentUnavailable('Reddit post not found or removed');
 
   const threadText = `
 Title: ${post.title}
@@ -38,10 +45,10 @@ URL linked: ${post.url !== classifiedUrl.normalised ? post.url : ''}
 Score: ${post.score} upvotes | ${post.num_comments} comments
 
 Top comments:
-${comments?.map((c: any, i: number) => `[Comment ${i+1}] u/${c.author}: ${c.body.slice(0, 500)}`).join('\n\n') ?? 'No comments'}
+${comments?.map((c, i) => `[Comment ${i+1}] u/${c.author}: ${c.body.slice(0, 500)}`).join('\n\n') ?? 'No comments'}
   `.trim();
 
-  const result = await genai.getGenerativeModel({ model: 'gemini-2.0-flash' }).generateContent({
+  const result = await generateContent({
     contents: [{
       role: 'user',
       parts: [{
@@ -66,16 +73,14 @@ Return ONLY valid JSON.`
     }]
   });
 
-  return parseGeminiJson(result.response.text());
+  return { ...parseGeminiJson(result), source_text: threadText };
 }
 
 export async function extractRedditSubreddit(classifiedUrl: ClassifiedUrl & { platform: 'reddit'; resource: 'subreddit'; valid: true }): Promise<BookmarkAIResult> {
-  const aboutData = await fetch(`${classifiedUrl.normalised}/about.json`, {
-    headers: { 'User-Agent': REDDIT_USER_AGENT }
-  }).then(r => r.json());
+  const aboutData = await fetchRedditJson<{ data?: Community }>(classifiedUrl.normalised + '/about.json');
 
   const sub = aboutData?.data;
-  if (!sub) throw new Error('Subreddit not found or banned');
+  if (!sub) throw new ContentUnavailable('Subreddit not found or banned');
 
   const subText = `
 Subreddit: r/${sub.display_name}
@@ -85,7 +90,7 @@ Extended description: ${sub.description?.slice(0, 1000)}
 Members: ${sub.subscribers?.toLocaleString()}
   `.trim();
 
-  const result = await genai.getGenerativeModel({ model: 'gemini-2.0-flash' }).generateContent({
+  const result = await generateContent({
     contents: [{ role: 'user', parts: [{
       text: `Analyze this Reddit subreddit and return a JSON object:
 
@@ -107,7 +112,7 @@ Return ONLY valid JSON.`
     }]}]
   });
 
-  return parseGeminiJson(result.response.text());
+  return parseGeminiJson(result);
 }
 
 export async function extractRedditUser(normalisedUrl: string): Promise<BookmarkAIResult> {
@@ -115,13 +120,14 @@ export async function extractRedditUser(normalisedUrl: string): Promise<Bookmark
   const match = normalisedUrl.match(/\/u\/([^/]+)/);
   const username = match?.[1] ?? 'unknown';
 
-  const profileData = await fetch(`${normalisedUrl}/about.json`, {
-    headers: { 'User-Agent': REDDIT_USER_AGENT }
-  }).then(r => r.json()).catch(() => null);
+  const profileData = await fetchRedditJson<{ data?: {
+    karma?: number; created_utc?: number; has_verified_email?: boolean; subreddit?: Community;
+  } }>(normalisedUrl + '/about.json');
 
-  const user = profileData?.data;
+  const user = profileData.data;
+  if (!user) throw new ContentUnavailable('Reddit user not found');
 
-  const result = await genai.getGenerativeModel({ model: 'gemini-2.0-flash' }).generateContent({
+  const result = await generateContent({
     contents: [{ role: 'user', parts: [{
       text: `Analyze this Reddit user profile:
 Username: u/${username}
@@ -137,12 +143,12 @@ Return a JSON object:
 - category: string (pick ONE: Technology | Science | Health | Finance | Business | Design | Education | Entertainment | News | Food | Travel | Sports | Philosophy | History | Art | Other)
 - content_type: "Reddit User"
 - author: "u/${username}"
-- searchable_context: user's typical activity, interests inferred from karma and subreddit
+- searchable_context: profile facts actually present in the provided data
 - thumbnail_url: "${user?.subreddit?.icon_img ?? null}"
 
 Return ONLY valid JSON.`
     }]}]
   });
 
-  return parseGeminiJson(result.response.text());
+  return parseGeminiJson(result);
 }

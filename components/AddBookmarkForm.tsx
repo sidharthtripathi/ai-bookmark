@@ -10,7 +10,6 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
-  SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { useCollections, useCreateCollection, useCreateBookmark } from '@/lib/hooks';
@@ -39,8 +38,8 @@ export const AddBookmarkForm = memo(function AddBookmarkForm() {
       setNewCollectionName('');
       setShowCreateForm(false);
       toast.success('Collection created');
-    } catch (error: any) {
-      toast.error('Failed to create collection', { description: error.message });
+    } catch (error) {
+      toast.error('Failed to create collection', { description: error instanceof Error ? error.message : undefined });
     }
   }
 
@@ -55,16 +54,14 @@ export const AddBookmarkForm = memo(function AddBookmarkForm() {
         collection_id: selectedCollection?.id || undefined,
       });
 
-      toast('Bookmark saved', {
-        description: 'Your bookmark is being processed with AI.',
-      });
+      toast.success('Bookmark saved');
 
       setUrl('');
       setNote('');
       setSelectedCollectionId(null);
-    } catch (error: any) {
+    } catch (error) {
       toast.error('Failed to save bookmark', {
-        description: error.message,
+        description: error instanceof Error ? error.message : undefined,
       });
     }
   }
